@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRef, useState, type ComponentRef } from 'react';
-import { KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Keyboard, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { captureRef } from 'react-native-view-shot';
 import type { Paquete } from '@/api/types';
@@ -35,7 +35,7 @@ export const estaPorEntregar = (p: Paquete) => p.estatus === 'Pendiente' || p.es
 /** Qué le toca hacer al guardia con el paquete. */
 export function siguientePaso(p: Paquete): string | null {
   if (p.estatus === 'Pendiente') return p.tipoEntrega === 'Recepcion' ? 'Llevar a recepción' : 'Entregar al destinatario';
-  if (p.estatus === 'EnRecepcion') return 'Recabar firma del destinatario';
+  if (p.estatus === 'EnRecepcion') return 'Recepción lo entrega al destinatario';
   return null;
 }
 
@@ -98,15 +98,20 @@ export function PaqueteCard({ paquete, onPress, showSucursal }: { paquete: Paque
   );
 }
 
-// ---------- Modal para registrar un movimiento ----------
-export function MovimientoModal({
+// ---------- Modal de entrega: datos de quien recibe + firma ----------
+type DatosEntrega = { nombreRecibe: string; observaciones: string | null };
+
+/**
+ * Paso 1: nombre de quien recibe y observaciones. Paso 2: firma.
+ * Ambos pasos viven en el mismo Modal (encadenar dos Modal falla en iOS).
+ */
+export function EntregaModal({
   visible,
   title,
   message,
   icon,
   recibeLabel,
   recibeInicial,
-  confirmText,
   loading,
   onCancel,
   onConfirm,
@@ -117,21 +122,19 @@ export function MovimientoModal({
   icon: IconName;
   recibeLabel: string;
   recibeInicial?: string;
-  confirmText: string;
   loading?: boolean;
   onCancel: () => void;
-  onConfirm: (datos: { nombreRecibe: string; observaciones: string | null }) => void;
+  onConfirm: (datos: DatosEntrega & { firmaBase64: string }) => void;
 }) {
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
       {visible ? (
-        <MovimientoForm
+        <EntregaPasos
           title={title}
           message={message}
           icon={icon}
           recibeLabel={recibeLabel}
           recibeInicial={recibeInicial}
-          confirmText={confirmText}
           loading={loading}
           onCancel={onCancel}
           onConfirm={onConfirm}
@@ -142,10 +145,51 @@ export function MovimientoModal({
 }
 
 // Se monta al abrir el modal, así el estado inicial siempre toma los valores actuales.
-function MovimientoForm(props: Omit<Parameters<typeof MovimientoModal>[0], 'visible'>) {
-  const { title, message, icon, recibeLabel, recibeInicial, confirmText, loading, onCancel, onConfirm } = props;
+function EntregaPasos(props: Omit<Parameters<typeof EntregaModal>[0], 'visible'>) {
+  const { recibeInicial, loading, onCancel, onConfirm } = props;
+  const [datos, setDatos] = useState<DatosEntrega | null>(null);
+  const [firmar, setFirmar] = useState(false);
+
+  if (firmar && datos) {
+    return (
+      <FirmaPad
+        nombre={datos.nombreRecibe}
+        loading={loading}
+        cancelText="Atrás"
+        onCancel={() => setFirmar(false)}
+        onConfirm={(firmaBase64) => onConfirm({ ...datos, firmaBase64 })}
+      />
+    );
+  }
+  return (
+    <MovimientoForm
+      {...props}
+      recibeInicial={datos?.nombreRecibe ?? recibeInicial}
+      obsInicial={datos?.observaciones ?? ''}
+      onCancel={onCancel}
+      onConfirm={(d) => {
+        // El teclado del campo de nombre taparía el recuadro y los botones de la firma.
+        Keyboard.dismiss();
+        setDatos(d);
+        setFirmar(true);
+      }}
+    />
+  );
+}
+
+function MovimientoForm(props: {
+  title: string;
+  message?: string;
+  icon: IconName;
+  recibeLabel: string;
+  recibeInicial?: string;
+  obsInicial?: string;
+  onCancel: () => void;
+  onConfirm: (datos: DatosEntrega) => void;
+}) {
+  const { title, message, icon, recibeLabel, recibeInicial, obsInicial, onCancel, onConfirm } = props;
   const [recibe, setRecibe] = useState(recibeInicial ?? '');
-  const [obs, setObs] = useState('');
+  const [obs, setObs] = useState(obsInicial ?? '');
   const [error, setError] = useState<string | null>(null);
 
   const confirmar = () => {
@@ -184,7 +228,7 @@ function MovimientoForm(props: Omit<Parameters<typeof MovimientoModal>[0], 'visi
         </Field>
         <View style={{ flexDirection: 'row', gap: 12, marginTop: 4 }}>
           <Button title="Cancelar" variant="secondary" onPress={onCancel} style={{ flex: 1 }} />
-          <Button title={confirmText} icon="checkmark-circle-outline" onPress={confirmar} loading={loading} style={{ flex: 1.4 }} />
+          <Button title="Continuar a firma" icon="create-outline" onPress={confirmar} style={{ flex: 1.4 }} />
         </View>
       </View>
     </KeyboardAvoidingView>
@@ -192,29 +236,21 @@ function MovimientoForm(props: Omit<Parameters<typeof MovimientoModal>[0], 'visi
 }
 
 // ---------- Firma ----------
-export function FirmaModal({
-  visible,
+const pt = (n: number) => n.toFixed(1);
+
+function FirmaPad({
   nombre,
   loading,
+  cancelText = 'Cancelar',
   onCancel,
   onConfirm,
 }: {
-  visible: boolean;
   nombre: string;
   loading?: boolean;
+  cancelText?: string;
   onCancel: () => void;
-  onConfirm: (uri: string) => void;
+  onConfirm: (pngBase64: string) => void;
 }) {
-  return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
-      {visible ? <FirmaPad nombre={nombre} loading={loading} onCancel={onCancel} onConfirm={onConfirm} /> : null}
-    </Modal>
-  );
-}
-
-const pt = (n: number) => n.toFixed(1);
-
-function FirmaPad({ nombre, loading, onCancel, onConfirm }: { nombre: string; loading?: boolean; onCancel: () => void; onConfirm: (uri: string) => void }) {
   const [trazos, setTrazos] = useState<string[]>([]);
   const [actual, setActual] = useState('');
   const [capturando, setCapturando] = useState(false);
@@ -253,13 +289,13 @@ function FirmaPad({ nombre, loading, onCancel, onConfirm }: { nombre: string; lo
 
   const guardar = async () => {
     if (vacia) {
-      setError('El destinatario debe firmar en el recuadro.');
+      setError('Quien recibe debe firmar en el recuadro.');
       return;
     }
     setCapturando(true);
     try {
-      const uri = await captureRef(lienzoRef as Parameters<typeof captureRef>[0], { format: 'png', quality: 1, result: 'tmpfile' });
-      onConfirm(uri);
+      const base64 = await captureRef(lienzoRef as Parameters<typeof captureRef>[0], { format: 'png', quality: 1, result: 'base64' });
+      onConfirm(base64);
     } catch {
       setError('No se pudo capturar la firma. Intenta de nuevo.');
     } finally {
@@ -305,7 +341,7 @@ function FirmaPad({ nombre, loading, onCancel, onConfirm }: { nombre: string; lo
         {error ? <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 15 }}>{error}</Text> : null}
 
         <View style={{ flexDirection: 'row', gap: 12, marginTop: 4 }}>
-          <Button title="Cancelar" variant="secondary" onPress={onCancel} style={{ flex: 1 }} />
+          <Button title={cancelText} variant="secondary" onPress={onCancel} disabled={loading} style={{ flex: 1 }} />
           <Button title="Borrar" variant="secondary" icon="refresh" onPress={() => setTrazos([])} disabled={vacia} style={{ flex: 1 }} />
           <Button title="Guardar firma" icon="checkmark-circle-outline" onPress={guardar} loading={loading || capturando} style={{ flex: 1.5 }} />
         </View>

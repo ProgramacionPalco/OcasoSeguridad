@@ -18,6 +18,13 @@ import type {
   VisitantePersona,
 } from './types';
 
+function base64ToBytes(base64: string): Uint8Array {
+  const bin = atob(base64.replace(/^data:[^,]+,/, ''));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
 // ---------- Visitantes ----------
 export const visitantesApi = {
   /** POST /visitantes */
@@ -59,14 +66,29 @@ export const paqueteriaApi = {
   registrarMovimiento: (id: number, dto: RegistrarMovimientoPaquete) =>
     request<{ mensaje: string }>(`/paqueteria/${id}/movimientos`, { method: 'POST', body: dto }),
 
-  /** POST /paqueteria/{id}/firma (multipart/form-data, campo "archivo") */
-  registrarFirma: (id: number, archivo: { uri: string; name?: string; type?: string }) => {
+  /**
+   * POST /paqueteria/{id}/firma (multipart/form-data)
+   * Registra el movimiento (a recepción o al destinatario) con la firma de quien recibe.
+   */
+  registrarMovimientoConFirma: (
+    id: number,
+    datos: Omit<RegistrarMovimientoPaquete, 'firmaRuta' | 'usuarioRecibe'>,
+    archivo: { base64: string; name?: string; type?: string },
+  ) => {
+    // El fetch global de Expo (expo/fetch) no acepta partes { uri, name, type } de
+    // React Native: solo texto, Blob u objetos con bytes(). Se mandan los bytes del PNG.
+    const bytes = base64ToBytes(archivo.base64);
     const fd = new FormData();
     fd.append('archivo', {
-      uri: archivo.uri,
+      bytes: async () => bytes,
       name: archivo.name ?? `firma-${id}.png`,
       type: archivo.type ?? 'image/png',
     } as any);
+    fd.append('tipoMovimiento', datos.tipoMovimiento);
+    fd.append('nombreRecibe', datos.nombreRecibe);
+    if (datos.nombreEntrega) fd.append('nombreEntrega', datos.nombreEntrega);
+    if (datos.usuarioEntrega) fd.append('usuarioEntrega', datos.usuarioEntrega);
+    if (datos.observaciones) fd.append('observaciones', datos.observaciones);
     return request<{ mensaje: string }>(`/paqueteria/${id}/firma`, {
       method: 'POST',
       formData: fd,

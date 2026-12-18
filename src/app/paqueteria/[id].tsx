@@ -5,7 +5,7 @@ import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native
 import { paqueteriaApi } from '@/api/seguridadPalco';
 import type { Paquete, TipoMovimientoPaquete } from '@/api/types';
 import { AppHeader, Container, IconButton, useLayout } from '@/components/layout';
-import { estatusInfo, FirmaModal, MovimientoModal, movimientoLabel, siguientePaso, tipoEntregaLabel } from '@/components/paqueteria';
+import { EntregaModal, estatusInfo, movimientoLabel, siguientePaso, tipoEntregaLabel } from '@/components/paqueteria';
 import { useToast } from '@/components/Toast';
 import { Badge, Button, Card, ErrorState, InfoItem, Loading, SectionTitle, type IconName } from '@/components/ui';
 import { useRequiredSession } from '@/context/SessionContext';
@@ -13,7 +13,7 @@ import { useQuery } from '@/hooks/useQuery';
 import { colors, font, radius, spacing } from '@/theme';
 import { elapsed, formatDate, formatTime } from '@/utils/date';
 
-type Accion = { tipo: TipoMovimientoPaquete; desdeRecepcion?: boolean } | null;
+type Accion = { tipo: TipoMovimientoPaquete } | null;
 
 export default function PaqueteDetalleScreen() {
   const { id, nuevo } = useLocalSearchParams<{ id: string; nuevo?: string }>();
@@ -25,38 +25,27 @@ export default function PaqueteDetalleScreen() {
   const p = q.data;
 
   const [accion, setAccion] = useState<Accion>(null);
-  const [firmaOpen, setFirmaOpen] = useState(false);
   const [guardando, setGuardando] = useState(false);
 
-  const registrar = async (datos: { nombreRecibe: string; observaciones: string | null }) => {
+  // Solo la entrega directa se firma en la app. Lo que pasa por recepción
+  // (entrega a recepción y entrega al destinatario) se firma en el sistema web.
+  const registrar = async (datos: { nombreRecibe: string; observaciones: string | null; firmaBase64: string }) => {
     if (!p || !accion) return;
     setGuardando(true);
     try {
-      const entrega = accion.desdeRecepcion ? 'Recepción' : nombreGuardia;
-      await paqueteriaApi.registrarMovimiento(p.id, {
-        tipoMovimiento: accion.tipo,
-        nombreEntrega: entrega,
-        usuarioEntrega: nombreGuardia,
-        nombreRecibe: datos.nombreRecibe,
-        observaciones: datos.observaciones,
-      });
+      await paqueteriaApi.registrarMovimientoConFirma(
+        p.id,
+        {
+          tipoMovimiento: accion.tipo,
+          nombreEntrega: nombreGuardia,
+          usuarioEntrega: nombreGuardia,
+          nombreRecibe: datos.nombreRecibe,
+          observaciones: datos.observaciones,
+        },
+        { base64: datos.firmaBase64, name: `firma-${p.id}.png`, type: 'image/png' },
+      );
       setAccion(null);
-      toast(accion.tipo === 'EntregaARecepcion' ? 'Paquete entregado a recepción' : `Paquete entregado a ${datos.nombreRecibe}`);
-      await q.silentReload();
-    } catch (e: any) {
-      toast(e.message, 'error');
-    } finally {
-      setGuardando(false);
-    }
-  };
-
-  const guardarFirma = async (uri: string) => {
-    if (!p) return;
-    setGuardando(true);
-    try {
-      await paqueteriaApi.registrarFirma(p.id, { uri, name: `firma-${p.id}.png`, type: 'image/png' });
-      setFirmaOpen(false);
-      toast(`Firma registrada · entregado a ${p.destinatario}`);
+      toast(`Firma registrada · entregado a ${datos.nombreRecibe}`);
       await q.silentReload();
     } catch (e: any) {
       toast(e.message, 'error');
@@ -94,7 +83,7 @@ export default function PaqueteDetalleScreen() {
               </View>
             ) : null}
 
-            <Acciones paquete={p} onAccion={setAccion} onFirma={() => setFirmaOpen(true)} />
+            <Acciones paquete={p} onAccion={setAccion} />
 
             <View style={{ flexDirection: isTablet ? 'row' : 'column', gap: spacing.lg, alignItems: isTablet ? 'flex-start' : 'stretch' }}>
               <Card style={{ flex: 1.2 }}>
@@ -129,28 +118,22 @@ export default function PaqueteDetalleScreen() {
         </ScrollView>
       )}
 
-      <MovimientoModal
+      <EntregaModal
         visible={!!accion}
-        icon={accion?.tipo === 'EntregaARecepcion' ? 'business-outline' : 'hand-left-outline'}
-        title={accion?.tipo === 'EntregaARecepcion' ? 'Entregar a recepción' : 'Entregar al destinatario'}
-        message={
-          accion?.tipo === 'EntregaARecepcion'
-            ? 'Registra el nombre de la persona de recepción que recibe el paquete.'
-            : 'Confirma quién recibe el paquete. Si lo recibe otra persona, cambia el nombre.'
-        }
-        recibeLabel={accion?.tipo === 'EntregaARecepcion' ? 'Recibe en recepción' : 'Recibe'}
-        recibeInicial={accion?.tipo === 'EntregaADestinatario' ? p?.destinatario : undefined}
-        confirmText="Registrar entrega"
+        icon="hand-left-outline"
+        title="Entregar al destinatario"
+        message="Confirma quién recibe el paquete. Si lo recibe otra persona, cambia el nombre. Después firmará de recibido."
+        recibeLabel="Recibe"
+        recibeInicial={p?.destinatario}
         loading={guardando}
         onCancel={() => setAccion(null)}
         onConfirm={registrar}
       />
-      <FirmaModal visible={firmaOpen} nombre={p?.destinatario ?? ''} loading={guardando} onCancel={() => setFirmaOpen(false)} onConfirm={guardarFirma} />
     </View>
   );
 }
 
-function Acciones({ paquete: p, onAccion, onFirma }: { paquete: Paquete; onAccion: (a: Accion) => void; onFirma: () => void }) {
+function Acciones({ paquete: p, onAccion }: { paquete: Paquete; onAccion: (a: Accion) => void }) {
   const paso = siguientePaso(p);
   if (!paso) {
     const est = estatusInfo(p.estatus);
@@ -169,21 +152,21 @@ function Acciones({ paquete: p, onAccion, onFirma }: { paquete: Paquete; onAccio
       <View style={{ flex: 1, minWidth: 200 }}>
         <Text style={{ color: colors.textMuted, fontWeight: '700', fontSize: 14 }}>SIGUIENTE PASO · hace {elapsed(p.fechaRecepcion)}</Text>
         <Text style={[font.h3, { color: colors.text }]}>{paso}</Text>
-      </View>
-      <View style={{ flexDirection: 'row', gap: 10, flexWrap: 'wrap' }}>
         {p.estatus === 'Pendiente' && p.tipoEntrega === 'Recepcion' && (
-          <Button title="Entregar a recepción" icon="business" size="lg" onPress={() => onAccion({ tipo: 'EntregaARecepcion' })} />
-        )}
-        {p.estatus === 'Pendiente' && p.tipoEntrega !== 'Recepcion' && (
-          <Button title="Entregar al destinatario" icon="hand-left" size="lg" onPress={() => onAccion({ tipo: 'EntregaADestinatario' })} />
+          <Text style={{ color: colors.textMuted, fontWeight: '600', fontSize: 15, marginTop: 2 }}>
+            Llévalo a recepción. La recepcionista firma de recibido en el sistema web y el paquete pasará a «En recepción».
+          </Text>
         )}
         {p.estatus === 'EnRecepcion' && (
-          <>
-            <Button title="Sin firma" variant="secondary" size="lg" onPress={() => onAccion({ tipo: 'EntregaADestinatario', desdeRecepcion: true })} />
-            <Button title="Entregar con firma" icon="create" size="lg" onPress={onFirma} />
-          </>
+          <Text style={{ color: colors.textMuted, fontWeight: '600', fontSize: 15, marginTop: 2 }}>
+            El paquete está en recepción. Recepción lo entrega al destinatario desde el sistema web.
+          </Text>
         )}
       </View>
+      {/* La firma en la app solo aplica a la entrega directa. */}
+      {p.estatus === 'Pendiente' && p.tipoEntrega !== 'Recepcion' && (
+        <Button title="Entregar con firma" icon="create" size="lg" onPress={() => onAccion({ tipo: 'EntregaADestinatario' })} />
+      )}
     </View>
   );
 }

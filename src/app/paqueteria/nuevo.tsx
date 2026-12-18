@@ -18,7 +18,7 @@ type Errores = Partial<Record<'proveedor' | 'destinatario' | 'inspeccionadoPor',
 
 const OPCIONES_ENTREGA: { value: TipoEntrega; title: string; description: string; icon: 'person-outline' | 'business-outline' }[] = [
   { value: 'Directa', title: 'Entrega directa', description: 'El guardia entrega el paquete al destinatario.', icon: 'person-outline' },
-  { value: 'Recepcion', title: 'Vía recepción', description: 'Se deja en recepción y ahí firma el destinatario.', icon: 'business-outline' },
+  { value: 'Recepcion', title: 'Vía recepción', description: 'Se deja en recepción; la recepcionista firma de recibido en el sistema web.', icon: 'business-outline' },
 ];
 
 export default function NuevoPaqueteScreen() {
